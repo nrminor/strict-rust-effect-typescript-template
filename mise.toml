@@ -22,6 +22,7 @@ RUSTDOCFLAGS = "-D warnings"
 [bootstrap.repos]
 ".agents/repos/effect" = { url = "https://github.com/Effect-TS/effect.git", ref = "effect@4.2.1", depth = 1, filter = "blob:none" }
 ".agents/repos/effect-traits" = { url = "https://github.com/devinjameson/effect-traits.git", depth = 1, filter = "blob:none" }
+".agents/repos/traits" = { url = "https://github.com/crosshatch/traits.git", ref = "traits@0.5.16", depth = 1, filter = "blob:none" }
 
 # Keep single commands and dependencies here. Put multi-command scripts in .mise/tasks/.
 [tasks]
