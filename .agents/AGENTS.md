@@ -12,11 +12,13 @@ Use jj for version control, preserve `main` and published history, and prepare s
 
 ## Verification
 
-Run `mise run check:offline` without credentials. `mise run check` also sends selected files to Cloudflare. Get explicit permission before model calls. If the shared session is missing or stopped, ask the maintainer to start `mise run traits:proxy` in a trusted checkout and set `TRAITS_PROXY_SESSION` locally. Never fall back to direct Keychain access.
+Run `mise run check` without credentials. `mise run review:traits` sends selected files to Cloudflare. Get explicit permission before model calls. If the shared session is missing or stopped, ask the maintainer to start `mise run traits:proxy` in a trusted checkout and set `TRAITS_PROXY_SESSION` locally. Never fall back to direct Keychain access.
 
 Keep multi-command Bash tasks under `.mise/tasks/`. Use `mise run fmt` to format them alongside project files.
 
 The CLI and PR reviewer apply `rust-*` traits to `crates/**/*.rs` and the TypeScript catalog to TypeScript source, tests and `tools/traits/`. They check coverage before inference. The pinned MCP server instead uses one trait list per request. For `check_traits`, send one language at a time with the corresponding explicit `traitNames` from `.agents/traits/`. Omitting the list applies the entire catalog; an empty list checks nothing.
+
+Require deterministic checks, not the separate `traits-review` status. Reviewer exit `1` means violations or inconclusive assessments: inspect the cited source and fix confirmed problems. Exit `2` means the review did not complete. Neither is a clean review.
 
 ## Rust
 

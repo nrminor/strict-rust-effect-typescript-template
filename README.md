@@ -21,7 +21,7 @@ With [mise](https://mise.jdx.dev/) installed, run:
 
 ```sh
 mise bootstrap --only tools,task
-mise run check:offline
+mise run check
 ```
 
 `mise run check:rust` checks formatting, then runs Clippy, `deslop-please`, Nextest, doctests and documentation checks with all features and again without defaults. It finishes with a locked build. The pinned `deslop-please` release provides binaries for Apple Silicon and Linux x86-64 and ARM64. `mise run mbx:tui` shows Mr. Boxington’s build activity.
@@ -30,11 +30,13 @@ mise run check:offline
 
 The full offline check also runs ShellCheck, shfmt and the TypeScript checks. It requires no model credentials. Use `mise run fmt` to format the project. `mise bootstrap --only repos` optionally checks out the read-only Effect references.
 
-Run `mise run bc` for Bacon’s compile watcher, `mise run bb` for builds or `mise run bn` for Nextest. Lines start unwrapped; `w` toggles wrapping, `c` selects Clippy, and `t` selects Nextest. The `full-check` job runs only `check:offline`, never model review.
+Run `mise run bacon:check` for Bacon’s compile watcher, `mise run bacon:build` for builds or `mise run bacon:nextest` for Nextest. Lines start unwrapped; `w` toggles wrapping, `c` selects Clippy, and `t` selects Nextest. The `full-check` job runs only `check`, never model review.
 
 ## Traits review
 
-`mise run check` runs offline verification first, then `mise run review:traits` sends selected changed source and tests to Cloudflare Clef. Use `mise run check:offline` instead to avoid sending code or incurring model charges.
+**`mise run review:traits` sends source to Cloudflare Clef and can incur charges.** `mise run check` never invokes it.
+
+The diff selects files, not lines. Local review compares the working tree with the common ancestor of `main` and `HEAD` and includes eligible untracked files. PR review compares the pinned head with its merge base. Both review whole files in excerpts of up to 200 lines. A new commit does not reset the comparison.
 
 The reviewer selects `rust-*` traits for Rust under `crates/` and TypeScript traits for TypeScript source, tests and the reviewer itself. For the stock MCP `check_traits` tool, pass one language per request with explicit `traitNames`; omitting names applies the entire catalog to every selected file.
 
@@ -61,9 +63,9 @@ The proxy permits authorization-header substitution only on the configured accou
 
 GitHub CI runs the offline checks without credentials. The separate **Traits review** workflow uses trusted base code to review pinned PR source. To enable model review in a generated repository, set the Actions variable `CLOUDFLARE_ACCOUNT_ID` and Actions secret `CLOUDFLARE_API_TOKEN`. These settings are not copied when using a template. Until they are configured, disable the Traits review workflow in GitHub Actions or expect its credential check to fail; offline CI still runs.
 
-The Traits review gate requires zero unresolved findings. Fix violations and investigate inconclusive results. A maintainer may resolve a specific false positive in the PR review by recording the source revision, file and location, trait, evidence, and explicit approval. General approval of this policy does not resolve any finding. Changes relevant to the finding or trait invalidate that resolution and require review again.
+**Require the `check` CI job, not `traits-review`.** The reviewer exits `0` for no findings (including no eligible files), `1` for violations or inconclusive assessments, and `2` when it cannot complete the review. Both nonzero outcomes turn the separate PR status red. Inspect the log to distinguish findings from a failed review. GitHub does not copy branch rules to repositories created from a template.
 
-The CLI and `traits-review` status still fail when any finding is reported, even if a maintainer resolves it; approval does not make the check green. If branch protection requires that status, a maintainer with an authorized GitHub bypass must use it for that PR after confirming every finding is resolved and the other required checks pass. If no bypass is available, the PR remains blocked. Operational errors are not findings and must be fixed and the review rerun; they cannot be resolved as false positives.
+Check the reported file and line range against the rule before changing code. A finding is advice, not proof of a defect.
 
 ## License
 

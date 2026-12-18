@@ -27,7 +27,7 @@ RUSTDOCFLAGS = "-D warnings"
 # Keep single commands and dependencies here. Put multi-command scripts in .mise/tasks/.
 [tasks]
 bootstrap = { description = "Install locked package dependencies", run = "pnpm install --frozen-lockfile" }
-"check:offline" = { description = "Verify Rust, TypeScript and shell tasks without model credentials", depends = [
+check = { description = "Verify Rust, TypeScript and shell tasks without model credentials", depends = [
   "check:rust",
   "check:typescript",
   "check:shell",
@@ -74,6 +74,6 @@ knip = { description = "Check unused code and dependencies", run = "pnpm run kni
 "check:compile" = { description = "Check every Rust target without linking", run = "cargo check --locked --workspace --all-targets --all-features" }
 "nextest" = { description = "Run Rust tests with all features", run = "cargo nextest run --locked --workspace --all-features" }
 "doc:rust" = { description = "Check Rust documentation with all features", run = "cargo doc --locked --workspace --no-deps --all-features" }
-"bacon:check" = { description = "Watch Rust compilation diagnostics", alias = "bc", interactive = true, run = "bacon check" }
-"bacon:build" = { description = "Rebuild Rust as sources change", alias = "bb", interactive = true, run = "bacon build" }
-"bacon:nextest" = { description = "Watch Rust tests in Nextest", alias = "bn", interactive = true, run = "bacon nextest" }
+"bacon:check" = { description = "Watch Rust compilation diagnostics", interactive = true, run = "bacon check" }
+"bacon:build" = { description = "Rebuild Rust as sources change", interactive = true, run = "bacon build" }
+"bacon:nextest" = { description = "Watch Rust tests in Nextest", interactive = true, run = "bacon nextest" }
