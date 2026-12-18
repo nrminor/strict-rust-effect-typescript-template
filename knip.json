@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": ["traits.ts", "tools/traits/cli.ts"],
+      "project": ["{src,test}/**/*.ts", "tools/traits/**/*.ts"]
+    },
+    "{apps,packages}/*": {
+      "entry": ["src/{index,main,program}.{ts,tsx}", "{src,test}/**/*.{test,spec}.{ts,tsx}"],
+      "project": ["{src,test}/**/*.{ts,tsx}"]
+    }
+  },
+  "ignore": [".agents/repos/**"],
+  "ignoreDependencies": ["@effect/language-service"]
+}
