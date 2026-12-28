@@ -1,10 +1,11 @@
 import { NodeServices } from "@effect/platform-node";
-import { Effect, Exit, FileSystem, Path, Schema, identity } from "effect";
+import { Array, Effect, Exit, FileSystem, Path, Schema, identity } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { it } from "@effect/vitest";
 import { expect } from "vitest";
 import { DecisionModel } from "effect/ai";
 import { Trait, TraitsConfig } from "traits";
+import { Assessment } from "traits/Assessment";
 import { TraitsContext } from "traits/TraitsContext";
 import config from "../traits.ts";
 import { TraitEvaluation } from "traits/TraitEvaluation";
@@ -21,18 +22,34 @@ import {
   selectTraits,
 } from "../tools/traits/review.ts";
 
-it.effect("rejects uncovered files and oversized plans before evaluation", () =>
+const exampleRule = Trait.Trait.make({
+  name: Trait.TraitName.make("test-rule"),
+  subject: "Code",
+  requirement: "Be correct",
+  purpose: "Correctness",
+});
+
+it.effect("rejects a selected file without applicable traits", () =>
   Effect.gen(function* () {
-    const traits = yield* loadTraits(".");
     const file = { path: "src/example.ts", source: "hello" };
-    const plan = yield* planReview([file], traits);
-    expect(plan.bytes).toBe(5);
-    expect(plan.assessments).toBeGreaterThan(0);
-    const uncovered = yield* planReview([file], []).pipe(Effect.exit);
-    expect(Exit.isFailure(uncovered)).toBe(true);
-    const large = { ...file, source: "é".repeat(262145) };
-    const oversized = yield* planReview([large], traits).pipe(Effect.exit);
-    expect(Exit.isFailure(oversized)).toBe(true);
+
+    const error = yield* Effect.flip(planReview([file], []));
+
+    expect(error.message).toBe("No applicable traits for src/example.ts.");
+  }),
+);
+
+it.effect("accepts exactly 512 KiB and rejects one more UTF-8 byte", () =>
+  Effect.gen(function* () {
+    const file = { path: "src/example.ts", source: "é".repeat(262_144) };
+    const oversized = { ...file, source: file.source + "x" };
+
+    const plan = yield* planReview([file], [exampleRule]);
+    const error = yield* Effect.flip(planReview([oversized], [exampleRule]));
+
+    expect(plan.bytes).toBe(524_288);
+    expect(plan.assessments).toBe(1);
+    expect(error.message).toBe("Review exceeds 512 KiB of source.");
   }),
 );
 
@@ -50,8 +67,8 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
     const settings = yield* Schema.decodeEffect(TraitsConfig)(config);
 
     const answer = Schema.TaggedStruct("Classify", {
-      label: Schema.String,
-      probabilities: Schema.Record(Schema.String, Schema.Number),
+      label: Assessment.fields.classification,
+      probabilities: Assessment.fields.probabilities,
     });
 
     const model = yield* DecisionModel.make({
@@ -67,16 +84,9 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
         }),
     });
 
-    const rule = Trait.Trait.make({
-      name: Trait.TraitName.make("test-rule"),
-      subject: "Code",
-      requirement: "Be correct",
-      purpose: "Correctness",
-    });
-
     const file = { path: "src/example.ts", source: "line\n".repeat(200) + "last" };
 
-    const results = yield* reviewFile(chunks(file), [rule]).pipe(
+    const results = yield* reviewFile(chunks(file), [exampleRule]).pipe(
       Effect.provideService(DecisionModel.DecisionModel, model),
       Effect.provideService(TraitsContext, {
         configRoot: ".",
@@ -87,7 +97,7 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
       }),
     );
 
-    expect(results.map(formatFinding)).toEqual([
+    expect(Array.map(results, formatFinding)).toEqual([
       "src/example.ts: lines 1–200: violation: test-rule",
       "src/example.ts: lines 201–201: violation: test-rule",
     ]);

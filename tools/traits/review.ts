@@ -251,12 +251,13 @@ export const selectTraits = (
 
 export const planReview = (files: ReadonlyArray<ReviewFile>, traits: ReadonlyArray<Trait.Trait>) =>
   Effect.gen(function* () {
-    const bytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.source), 0);
+    if (files.length > 50)
+      return yield* new ReviewInputError({ message: "Review exceeds 50 files." });
 
-    if (files.length > 50 || bytes > 512 * 1024)
-      return yield* new ReviewInputError({
-        message: "Review exceeds 50 files or 512 KiB of source.",
-      });
+    const bytes = Array.reduce(files, 0, (sum, file) => sum + Buffer.byteLength(file.source));
+
+    if (bytes > 512 * 1024)
+      return yield* new ReviewInputError({ message: "Review exceeds 512 KiB of source." });
 
     const entries = yield* Effect.forEach(files, (file) =>
       Effect.gen(function* () {
@@ -267,7 +268,7 @@ export const planReview = (files: ReadonlyArray<ReviewFile>, traits: ReadonlyArr
       }),
     );
 
-    const assessments = entries.reduce((sum, entry) => sum + entry.assessments, 0);
+    const assessments = Array.reduce(entries, 0, (sum, entry) => sum + entry.assessments);
 
     if (assessments > 2000)
       return yield* new ReviewInputError({ message: "Review exceeds 2,000 assessments." });
