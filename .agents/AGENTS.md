@@ -12,7 +12,7 @@ Use jj for version control, preserve `main` and published history, and prepare s
 
 ## Verification
 
-Run `mise run check` without credentials. `mise run review:traits` sends selected files to Cloudflare. Get explicit permission before model calls. If the shared session is missing or stopped, ask the maintainer to start `mise run traits:proxy` in a trusted checkout and set `TRAITS_PROXY_SESSION` locally. Never fall back to direct Keychain access.
+Run `mise run check` without credentials. Preview with `mise run review:traits -- --dry-run`. `mise run review:traits` sends selected files to the configured decision provider. Get explicit permission before model calls. If the shared session is missing or stopped, ask the maintainer to start `mise run traits:proxy` in a trusted checkout and set `TRAITS_PROXY_SESSION` locally. Never fall back to direct Keychain access.
 
 Keep multi-command Bash tasks under `.mise/tasks/`. Use `mise run fmt` to format them alongside project files.
 
