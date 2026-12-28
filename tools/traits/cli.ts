@@ -1,11 +1,13 @@
-import { Console, Effect, Layer, Schema, Semaphore } from "effect";
+import { Array, Console, Effect, Layer, Schema, Semaphore } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TraitsConfig } from "traits";
 import { TraitsContext } from "traits/TraitsContext";
 import * as TraitEvaluation from "traits/TraitEvaluation";
 import config from "../../traits.ts";
 import {
+  FileClassifier,
   ReviewInputError,
+  classifyPath,
   assessmentExitCode,
   changedFiles,
   formatFinding,
@@ -35,7 +37,7 @@ const program = Effect.gen(function* () {
   const files = yield* changedFiles(args, settings.excludes, settings.excludeGitignored, root);
   const traits = yield* loadTraits(root);
 
-  if (files.length === 0) {
+  if (Array.isReadonlyArrayEmpty(files)) {
     yield* Console.log("No files selected; no assessment performed.");
 
     return 0;
@@ -67,7 +69,7 @@ const program = Effect.gen(function* () {
       message: "Run review:traits through the local Varlock proxy.",
     });
 
-  const reviews = plan.entries.map(({ parts, active }) => reviewFile(parts, active));
+  const reviews = Array.map(plan.entries, ({ parts, active }) => reviewFile(parts, active));
 
   const semaphore = yield* Semaphore.make(
     settings.decisionConcurrency === "unbounded"
@@ -94,13 +96,13 @@ const program = Effect.gen(function* () {
     Effect.provide(config.layerDecisionModel.pipe(Layer.provide(FetchHttpClient.layer))),
   );
 
-  const results = reviewed.flat();
+  const results = Array.flatten(reviewed);
 
-  if (results.length === 0) {
+  if (Array.isReadonlyArrayEmpty(results)) {
     return yield* new ReviewInputError({ message: "Selected files produced no assessments." });
   }
 
-  const findings = results.filter(TraitEvaluation.requiresReview);
+  const findings = Array.filter(results, TraitEvaluation.requiresReview);
   yield* Effect.forEach(findings, (finding) => Console.error(formatFinding(finding)), {
     discard: true,
   });
@@ -108,6 +110,7 @@ const program = Effect.gen(function* () {
 
   return assessmentExitCode(results);
 }).pipe(
+  Effect.provideService(FileClassifier, classifyPath),
   Effect.catch((error) =>
     Console.error(`Traits review failed: ${globalThis.String(error)}`).pipe(Effect.as(2)),
   ),

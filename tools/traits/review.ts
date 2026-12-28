@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
-import { isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
-import { Array, Data, Effect } from "effect";
+import { isAbsolute, matchesGlob, posix, relative, resolve, sep } from "node:path";
+import { Array, Context, Data, Effect, Filter, HashSet, Match, Option } from "effect";
 import { Trait } from "traits";
 import { Source, SourceLocation } from "traits/Source";
 import * as TraitEvaluation from "traits/TraitEvaluation";
@@ -20,7 +20,7 @@ const git = (...args: ReadonlyArray<string>) =>
   execFileSync("git", [...args], { encoding: "utf8" });
 
 export const parseArgs = (args: ReadonlyArray<string>): Target | "help" => {
-  if (args.length === 0) return { base: "main" };
+  if (Array.isReadonlyArrayEmpty(args)) return { base: "main" };
 
   if (args.length === 1 && args[0] === "--help") return "help";
 
@@ -176,7 +176,9 @@ export const loadTraits = (root: string) =>
       }),
     );
 
-    if (new Set(traits.map((trait) => trait.name)).size !== traits.length)
+    if (
+      HashSet.size(HashSet.fromIterable(Array.map(traits, (trait) => trait.name))) !== traits.length
+    )
       return yield* new ReviewInputError({ message: "Duplicate trait names." });
 
     return traits;
@@ -198,7 +200,9 @@ export const chunks = (file: ReviewFile) => {
   });
 };
 
-const sourceOnlyTraits = new Set([
+const isRustTrait = Filter.fromPredicate((trait: Trait.Trait) => trait.name.startsWith("rust-"));
+
+const sourceOnlyTraits = HashSet.fromIterable([
   "bound-and-filter-retries",
   "bound-runtime-io-concurrency",
   "capture-unexpected-recovered-errors",
@@ -210,44 +214,51 @@ const sourceOnlyTraits = new Set([
   "share-caches-across-calls",
 ]);
 
-export const selectTraits = (
-  file: ReviewFile,
-  traits: ReadonlyArray<Trait.Trait>,
-): Effect.Effect<ReadonlyArray<Trait.Trait>, ReviewInputError> => {
-  const ignored = traitIgnores(file.source);
-  const rejected = traits.find((trait) => ignored.has(trait.name));
+type FileRole = "Source" | "Test" | "Rust";
 
-  if (rejected !== undefined) {
-    const error = new ReviewInputError({
-      message: `Unapproved traits-ignore-file directive for ${rejected.name} in ${file.path}; exception approval is required.`,
-    });
+export const FileClassifier = Context.Service<(path: string) => FileRole>("traits/FileClassifier");
 
-    return Effect.fail(error);
-  }
+export const classifyPath = FileClassifier.of((path) => {
+  if (rustPath.test(path)) return "Rust";
 
-  const isTest = /(?:^|\/)test\/|[.](?:test|spec)[.]/.test(file.path);
-  const isRust = rustPath.test(file.path);
+  const filename = posix.basename(path);
+  const inTestDirectory = posix.dirname(path).split("/").includes("test");
 
-  const active = Array.filter(traits, (trait) => {
-    if (trait.name.startsWith("rust-")) return isRust;
+  return inTestDirectory || filename.includes(".test.") || filename.includes(".spec.")
+    ? "Test"
+    : "Source";
+});
 
-    if (isRust) return false;
+export const selectTraits = (file: ReviewFile, traits: ReadonlyArray<Trait.Trait>) =>
+  Effect.gen(function* () {
+    const ignored = traitIgnores(file.source);
+    const rejected = Array.findFirst(traits, (trait) => ignored.has(trait.name));
 
-    if (sourceOnlyTraits.has(trait.name)) return !isTest;
+    if (Option.isSome(rejected))
+      return yield* new ReviewInputError({
+        message: `Unapproved traits-ignore-file directive for ${rejected.value.name} in ${file.path}; exception approval is required.`,
+      });
 
-    if (trait.name === "test-observable-behavior") return isTest;
+    const classify = yield* FileClassifier;
+    const role = classify(file.path);
+    const [rust, typescript] = Array.partition(traits, isRustTrait);
 
-    return true;
+    const active = Match.value(role).pipe(
+      Match.when("Rust", () => rust),
+      Match.when("Source", () =>
+        Array.filter(typescript, (trait) => trait.name !== "test-observable-behavior"),
+      ),
+      Match.when("Test", () =>
+        Array.filter(typescript, (trait) => !HashSet.has(sourceOnlyTraits, trait.name)),
+      ),
+      Match.exhaustive,
+    );
+
+    if (Array.isReadonlyArrayEmpty(active))
+      return yield* new ReviewInputError({ message: `No applicable traits for ${file.path}.` });
+
+    return active;
   });
-
-  if (Array.isReadonlyArrayEmpty(active)) {
-    const error = new ReviewInputError({ message: `No applicable traits for ${file.path}.` });
-
-    return Effect.fail(error);
-  }
-
-  return Effect.succeed(active);
-};
 
 export const planReview = (files: ReadonlyArray<ReviewFile>, traits: ReadonlyArray<Trait.Trait>) =>
   Effect.gen(function* () {
@@ -283,8 +294,9 @@ export const reviewFile = (parts: ReadonlyArray<Source>, active: ReadonlyArray<T
 
 export const formatFinding = (evaluation: TraitEvaluation.TraitEvaluation) => {
   const location = evaluation.source.location;
-  const path = location?._tag === "File" ? location.path.replaceAll(/[\r\n\t]/g, " ") : "unknown";
-  const start = location?._tag === "File" ? location.startLine : 1;
+  const isFile = location !== undefined && SourceLocation.guards.File(location);
+  const path = isFile ? location.path.replaceAll(/[\r\n\t]/g, " ") : "unknown";
+  const start = isFile ? location.startLine : 1;
   const end = start + evaluation.source.text.split("\n").length - 1;
 
   return `${path}: lines ${start}–${end}: ${evaluation.assessment.classification}: ${evaluation.trait.name}`;

@@ -10,7 +10,9 @@ import { TraitsContext } from "traits/TraitsContext";
 import config from "../traits.ts";
 import { TraitEvaluation } from "traits/TraitEvaluation";
 import {
+  FileClassifier,
   assessmentExitCode,
+  classifyPath,
   changedFiles,
   chunks,
   formatFinding,
@@ -36,7 +38,7 @@ it.effect("rejects a selected file without applicable traits", () =>
     const error = yield* Effect.flip(planReview([file], []));
 
     expect(error.message).toBe("No applicable traits for src/example.ts.");
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
 );
 
 it.effect("accepts exactly 512 KiB and rejects one more UTF-8 byte", () =>
@@ -50,7 +52,22 @@ it.effect("accepts exactly 512 KiB and rejects one more UTF-8 byte", () =>
     expect(plan.bytes).toBe(524_288);
     expect(plan.assessments).toBe(1);
     expect(error.message).toBe("Review exceeds 512 KiB of source.");
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+);
+
+it.effect("lets an injected classifier route a source path to test-only rules", () =>
+  Effect.gen(function* () {
+    const rule = Trait.Trait.make({
+      ...exampleRule,
+      name: Trait.TraitName.make("test-observable-behavior"),
+    });
+
+    const file = { path: "src/example.ts", source: "" };
+
+    const plan = yield* planReview([file], [rule]);
+
+    expect(plan.assessments).toBe(1);
+  }).pipe(Effect.provideService(FileClassifier, () => "Test")),
 );
 
 it("accepts the default, working-tree and pinned selection modes", () => {
@@ -152,7 +169,7 @@ it.effect("loads our checked-in traits", () =>
     );
     expect(rust.map((trait) => trait.name)).toContain("rust-use-module-directories");
     expect(typescript.some((trait) => trait.name.startsWith("rust-"))).toBe(false);
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
 );
 
 it.effect("selects untracked working files and reads pinned files from their commit", () =>
@@ -289,7 +306,7 @@ it.effect("rejects file directives without exception approval", () =>
 
     const result = yield* selectTraits(file, [trait]).pipe(Effect.exit);
     expect(Exit.isFailure(result)).toBe(true);
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
 );
 
 const makeTrait = (name: string) =>
@@ -317,10 +334,10 @@ it.effect("never mixes Rust and TypeScript traits or silently skips an uncovered
     expect(missing.message).toContain(library.path);
     const empty = yield* selectTraits(reviewer, []).pipe(Effect.flip);
     expect(empty.message).toContain(reviewer.path);
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
 );
 
-it.effect("routes legacy policies by source, test and spec path", () =>
+it.effect("routes source, test and spec files with the project classifier", () =>
   Effect.gen(function* () {
     const traits = [
       makeTrait("bound-and-filter-retries"),
@@ -329,21 +346,22 @@ it.effect("routes legacy policies by source, test and spec path", () =>
     ];
 
     const source = yield* selectTraits({ path: "src/example.ts", source: "" }, traits);
-    expect(source.map((trait) => trait.name)).toEqual([
+    expect(Array.map(source, (trait) => trait.name)).toEqual([
       "bound-and-filter-retries",
       "another-trait",
     ]);
 
     for (const path of [
       "test/example.ts",
+      "packages/demo/test/example.ts",
       "src/example.test.ts",
       "apps/demo/src/example.spec.ts",
     ]) {
       const selected = yield* selectTraits({ path, source: "" }, traits);
-      expect(selected.map((trait) => trait.name)).toEqual([
+      expect(Array.map(selected, (trait) => trait.name)).toEqual([
         "test-observable-behavior",
         "another-trait",
       ]);
     }
-  }),
+  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
 );
