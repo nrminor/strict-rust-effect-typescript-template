@@ -37,6 +37,8 @@
 !/tools/traits/
 !/tools/traits/*.ts
 !/tools/traits/.env.schema
+!/tools/traits/ci/
+!/tools/traits/ci/.env.schema
 !/tools/oxlint/
 !/tools/oxlint/anti-slop/
 !/tools/oxlint/anti-slop/**/

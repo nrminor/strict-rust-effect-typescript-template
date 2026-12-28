@@ -59,6 +59,14 @@ const program = Effect.gen(function* () {
     return 0;
   }
 
+  if (
+    process.env["__VARLOCK_PROXY_CHILD"] !== "1" ||
+    !/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env["HTTPS_PROXY"] ?? "")
+  )
+    return yield* new ReviewInputError({
+      message: "Run review:traits through the local Varlock proxy.",
+    });
+
   const reviews = plan.entries.map(({ parts, active }) => reviewFile(parts, active));
 
   const semaphore = yield* Semaphore.make(
