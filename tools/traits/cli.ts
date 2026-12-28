@@ -26,12 +26,11 @@ const program = Effect.gen(function* () {
   const settings = yield* Schema.decodeEffect(TraitsConfig)(config);
   const root = yield* Changes.repositoryRoot(process.cwd());
 
-  const files = yield* Changes.changedFiles(
-    target,
-    settings.excludes,
-    settings.excludeGitignored,
-    root,
-  );
+  const files = yield* Changes.changedFiles(target, {
+    directory: root,
+    excludes: settings.excludes,
+    excludeGitignored: settings.excludeGitignored,
+  });
 
   const traits = yield* Catalog.loadTraits(root);
 
@@ -97,6 +96,7 @@ const program = Effect.gen(function* () {
   }
 
   const findings = Array.filter(results, TraitEvaluation.requiresReview);
+
   yield* Effect.forEach(findings, (finding) => Console.error(Review.formatFinding(finding)), {
     discard: true,
   });
