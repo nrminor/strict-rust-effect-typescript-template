@@ -39,10 +39,8 @@ check = { description = "Verify Rust, TypeScript and shell tasks without model c
 "review:credentials:token" = { description = "Store the Clef token in macOS Keychain using a masked prompt", run = "pnpm exec varlock keychain set CLOUDFLARE_API_TOKEN --project strict-rust-effect-typescript-template --profile local", interactive = true }
 "review:credentials:check" = { description = "Validate Clef credentials locally without inference", run = "pnpm exec varlock load --path tools/traits/ --agent" }
 "traits:credentials:key" = { description = "Store the Traits OpenAI key in macOS Keychain using a masked prompt", run = "pnpm exec varlock keychain set OPENAI_API_KEY --project strict-rust-effect-typescript-template --profile local", interactive = true }
-"traits:proxy" = { description = "Start the review-only proxy", run = "node_modules/.bin/varlock proxy start --path tools/traits/.env.schema" }
-"traits:proxy:full" = { description = "Start the decision and generation proxy for MCP", run = "node_modules/.bin/varlock proxy start --path tools/traits/.env.schema --path .env.schema", interactive = true }
 # Traits 0.5.16's bin runs an install before starting MCP. Use the bootstrapped server directly.
-"traits:mcp" = { description = "Serve Traits using the shared proxy", run = 'node_modules/.bin/varlock proxy run --session "${TRAITS_PROXY_SESSION:?Run mise run traits:proxy and set TRAITS_PROXY_SESSION in mise.local.toml}" --inject vars -- node node_modules/traits/dist/main.js mcp' }
+"traits:mcp" = { description = "Serve Traits using the shared proxy", run = 'node_modules/.bin/varlock proxy run --session "${TRAITS_PROXY_SESSION:?Run mise run traits:proxy -- --with-generation and set TRAITS_PROXY_SESSION in mise.local.toml}" --inject vars -- node node_modules/traits/dist/main.js mcp' }
 build = { description = "Build both workspaces", depends = "build:rust", run = "pnpm run build" }
 fmt = { description = "Format project files", depends = [
   "fmt:rust",
