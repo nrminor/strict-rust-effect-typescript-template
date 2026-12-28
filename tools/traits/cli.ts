@@ -13,17 +13,19 @@ import {
   parseArgs,
   reviewFile,
   repositoryRoot,
-  selectTraits,
+  planReview,
 } from "./review.ts";
 
 const program = Effect.gen(function* () {
+  const dryRun = process.argv[2] === "--dry-run";
+
   const args = yield* Effect.try({
-    try: () => parseArgs(process.argv.slice(2)),
+    try: () => parseArgs(process.argv.slice(dryRun ? 3 : 2)),
     catch: (cause) => new ReviewInputError({ message: "Invalid arguments", cause }),
   });
 
   if (args === "help") {
-    yield* Console.log("Usage: review:traits [--base <ref> [--commit <sha>] | --help]");
+    yield* Console.log("Usage: review:traits [--dry-run] [--base <ref> [--commit <sha>] | --help]");
 
     return 0;
   }
@@ -39,10 +41,25 @@ const program = Effect.gen(function* () {
     return 0;
   }
 
-  // Check every file's coverage before sending any source to the provider.
-  const reviews = yield* Effect.forEach(files, (file) =>
-    selectTraits(file, traits).pipe(Effect.map((active) => reviewFile(file, active))),
-  );
+  const plan = yield* planReview(files, traits);
+
+  if (dryRun) {
+    yield* Effect.forEach(
+      plan.entries,
+      ({ path, parts, assessments }) =>
+        Console.log(
+          `${path.endsWith(".rs") ? "Rust" : "TypeScript"} ${path.replaceAll(/[\r\n\t]/g, " ")}: ${parts.length} chunks, ${assessments} assessments`,
+        ),
+      { discard: true },
+    );
+    yield* Console.log(
+      `Preview only: ${files.length} files, ${plan.bytes} bytes, ${plan.assessments} assessments. Nothing sent.`,
+    );
+
+    return 0;
+  }
+
+  const reviews = plan.entries.map(({ parts, active }) => reviewFile(parts, active));
 
   const semaphore = yield* Semaphore.make(
     settings.decisionConcurrency === "unbounded"

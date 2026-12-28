@@ -37,7 +37,7 @@ export const parseArgs = (args: ReadonlyArray<string>): Target | "help" => {
   )
     return { base: args[1], commit: args[3] };
   throw new ReviewInputError({
-    message: "Usage: review:traits [--base <ref> [--commit <sha>] | --help]",
+    message: "Usage: review:traits [--dry-run] [--base <ref> [--commit <sha>] | --help]",
   });
 };
 
@@ -249,8 +249,34 @@ export const selectTraits = (
   return Effect.succeed(active);
 };
 
-export const reviewFile = (file: ReviewFile, active: ReadonlyArray<Trait.Trait>) =>
-  Effect.forEach(chunks(file), (source) => TraitEvaluation.evaluateAll(active, source), {
+export const planReview = (files: ReadonlyArray<ReviewFile>, traits: ReadonlyArray<Trait.Trait>) =>
+  Effect.gen(function* () {
+    const bytes = files.reduce((sum, file) => sum + Buffer.byteLength(file.source), 0);
+
+    if (files.length > 50 || bytes > 512 * 1024)
+      return yield* new ReviewInputError({
+        message: "Review exceeds 50 files or 512 KiB of source.",
+      });
+
+    const entries = yield* Effect.forEach(files, (file) =>
+      Effect.gen(function* () {
+        const active = yield* selectTraits(file, traits);
+        const parts = chunks(file);
+
+        return { path: file.path, active, parts, assessments: parts.length * active.length };
+      }),
+    );
+
+    const assessments = entries.reduce((sum, entry) => sum + entry.assessments, 0);
+
+    if (assessments > 2000)
+      return yield* new ReviewInputError({ message: "Review exceeds 2,000 assessments." });
+
+    return { entries, assessments, bytes };
+  });
+
+export const reviewFile = (parts: ReadonlyArray<Source>, active: ReadonlyArray<Trait.Trait>) =>
+  Effect.forEach(parts, (source) => TraitEvaluation.evaluateAll(active, source), {
     concurrency: "unbounded",
   }).pipe(Effect.map(Array.flatten));
 

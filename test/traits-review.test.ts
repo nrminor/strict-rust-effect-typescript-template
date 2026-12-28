@@ -12,9 +12,25 @@ import {
   formatFinding,
   loadTraits,
   parseArgs,
+  planReview,
   repositoryRoot,
   selectTraits,
 } from "../tools/traits/review.ts";
+
+it.effect("rejects uncovered files and oversized plans before evaluation", () =>
+  Effect.gen(function* () {
+    const traits = yield* loadTraits(".");
+    const file = { path: "src/example.ts", source: "hello" };
+    const plan = yield* planReview([file], traits);
+    expect(plan.bytes).toBe(5);
+    expect(plan.assessments).toBeGreaterThan(0);
+    const uncovered = yield* planReview([file], []).pipe(Effect.exit);
+    expect(Exit.isFailure(uncovered)).toBe(true);
+    const large = { ...file, source: "é".repeat(262145) };
+    const oversized = yield* planReview([large], traits).pipe(Effect.exit);
+    expect(Exit.isFailure(oversized)).toBe(true);
+  }),
+);
 
 it("accepts the default, working-tree and pinned selection modes", () => {
   const sha = "a".repeat(40);

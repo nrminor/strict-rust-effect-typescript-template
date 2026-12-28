@@ -3,12 +3,14 @@ import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai";
 import { Config, Layer } from "effect";
 import type { TraitsConfig } from "traits";
 
+// Reference providers: replace each layer together with its Varlock route.
 const cloudflare = CloudflareClient.layerConfig();
 
 const openAi = OpenAiClient.layerConfig({ apiKey: Config.Redacted("OPENAI_API_KEY") });
 
 const clef = CloudflareDecisionModel.layer({ model: "clef" });
 
+// Only generation needs this layer; review uses the decision model alone.
 const traitGeneration = OpenAiLanguageModel.layer({
   model: "gpt-6.1-sol",
   config: { strictJsonSchema: true },
