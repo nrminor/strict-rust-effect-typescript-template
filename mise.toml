@@ -35,14 +35,12 @@ check = { description = "Verify Rust, TypeScript and shell tasks without model c
 "check:shell" = { description = "Check Bash tasks", depends = ["lint:shell", "fmt:check:shell"] }
 "check:typescript" = { description = "Check and build the TypeScript workspace", run = "pnpm run check" }
 "check:fast" = { description = "Check Rust and TypeScript between edits", depends = "lint:rust", run = "pnpm run check:fast" }
-"review:traits" = { description = "Review changed source and tests with Traits (sends selected files to Cloudflare)", run = 'node_modules/.bin/varlock proxy run --session "${TRAITS_PROXY_SESSION:?Run mise run traits:proxy and set TRAITS_PROXY_SESSION in mise.local.toml}" --inject vars -- node tools/traits/cli.ts' }
 "review:credentials:account" = { description = "Store the Clef account ID in macOS Keychain using a prompt", run = "pnpm exec varlock keychain set CLOUDFLARE_ACCOUNT_ID --project strict-rust-effect-typescript-template --profile local", interactive = true }
 "review:credentials:token" = { description = "Store the Clef token in macOS Keychain using a masked prompt", run = "pnpm exec varlock keychain set CLOUDFLARE_API_TOKEN --project strict-rust-effect-typescript-template --profile local", interactive = true }
 "review:credentials:check" = { description = "Validate Clef credentials locally without inference", run = "pnpm exec varlock load --path tools/traits/ --agent" }
 "traits:credentials:key" = { description = "Store the Traits OpenAI key in macOS Keychain using a masked prompt", run = "pnpm exec varlock keychain set OPENAI_API_KEY --project strict-rust-effect-typescript-template --profile local", interactive = true }
-"traits:proxy" = { description = "Authorize Clef and OpenAI via Keychain and keep the shared Traits proxy running", run = "node_modules/.bin/varlock proxy start --path tools/traits/.env.schema --path .env.schema", interactive = true }
 # Traits 0.5.16's bin runs an install before starting MCP. Use the bootstrapped server directly.
-"traits:mcp" = { description = "Serve Traits using the shared proxy", run = 'node_modules/.bin/varlock proxy run --session "${TRAITS_PROXY_SESSION:?Run mise run traits:proxy and set TRAITS_PROXY_SESSION in mise.local.toml}" --inject vars -- node node_modules/traits/dist/main.js mcp' }
+"traits:mcp" = { description = "Serve Traits using the shared proxy", run = 'node_modules/.bin/varlock proxy run --session "${TRAITS_PROXY_SESSION:?Run mise run traits:proxy -- --with-generation and set TRAITS_PROXY_SESSION in mise.local.toml}" --inject vars -- node node_modules/traits/dist/main.js mcp' }
 build = { description = "Build both workspaces", depends = "build:rust", run = "pnpm run build" }
 fmt = { description = "Format project files", depends = [
   "fmt:rust",

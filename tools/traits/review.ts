@@ -1,187 +1,28 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
-import { isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
-import { Array, Data, Effect } from "effect";
+import { posix } from "node:path";
+import { Array, Context, Data, Effect, Filter, HashSet, Match, Option } from "effect";
 import { Trait } from "traits";
 import { Source, SourceLocation } from "traits/Source";
 import * as TraitEvaluation from "traits/TraitEvaluation";
 import { traitIgnores } from "traits/traitIgnores";
 
-export class ReviewInputError extends Data.TaggedError("ReviewInputError")<{
-  readonly message: string;
-  readonly cause?: unknown;
+import type { ReviewFile } from "./changes.ts";
+
+class UnapprovedIgnore extends Data.TaggedError("UnapprovedIgnore")<{
+  readonly path: string;
+  readonly trait: string;
 }> {}
 
-export type Target = { readonly base: string; readonly commit?: string };
+class UncoveredFile extends Data.TaggedError("UncoveredFile")<{ readonly path: string }> {}
 
-export type ReviewFile = { readonly path: string; readonly source: string };
+class TooManyFiles extends Data.TaggedError("TooManyFiles")<{ readonly count: number }> {}
 
-const git = (...args: ReadonlyArray<string>) =>
-  execFileSync("git", [...args], { encoding: "utf8" });
+class SourceTooLarge extends Data.TaggedError("SourceTooLarge")<{ readonly bytes: number }> {}
 
-export const parseArgs = (args: ReadonlyArray<string>): Target | "help" => {
-  if (args.length === 0) return { base: "main" };
+class TooManyAssessments extends Data.TaggedError("TooManyAssessments")<{
+  readonly count: number;
+}> {}
 
-  if (args.length === 1 && args[0] === "--help") return "help";
-
-  if (args.length === 2 && args[0] === "--base" && args[1]) return { base: args[1] };
-
-  if (
-    args.length === 4 &&
-    args[0] === "--base" &&
-    args[1] &&
-    args[2] === "--commit" &&
-    args[3] &&
-    /^[a-f0-9]{40}$/.test(args[1]) &&
-    /^[a-f0-9]{40}$/.test(args[3])
-  )
-    return { base: args[1], commit: args[3] };
-  throw new ReviewInputError({
-    message: "Usage: review:traits [--base <ref> [--commit <sha>] | --help]",
-  });
-};
-
-export const repositoryRoot = (directory: string) =>
-  Effect.try({
-    try: () => git("-C", directory, "rev-parse", "--show-toplevel").trim(),
-    catch: (cause) => new ReviewInputError({ message: "Could not find repository root.", cause }),
-  });
-
-const typescriptPath =
-  /^(?:tools\/traits|(?:(?:apps|packages)\/[^/]+\/)?(?:src|test))\/.*\.[cm]?tsx?$/;
-
-const rustPath = /^crates\/[^/]+\/.*\.rs$/;
-
-export const changedFiles = (
-  input: Target,
-  excludes: ReadonlyArray<string>,
-  excludeGitignored = true,
-  rootOverride?: string,
-) =>
-  Effect.try({
-    try: () => {
-      const root =
-        rootOverride === undefined
-          ? git("rev-parse", "--show-toplevel").trim()
-          : realpathSync(rootOverride);
-
-      const revision = input.commit ?? "HEAD";
-      const mergeBase = git("-C", root, "merge-base", "--", input.base, revision).trim();
-      const target = input.commit === undefined ? [] : [input.commit];
-
-      const changed = git(
-        "-C",
-        root,
-        "diff",
-        "--no-ext-diff",
-        "--no-renames",
-        "--diff-filter=ACMT",
-        "--name-only",
-        "-z",
-        mergeBase,
-        ...target,
-        "--",
-      );
-
-      const ignoreArgs = excludeGitignored ? ["--exclude-standard"] : [];
-
-      const untracked =
-        input.commit === undefined
-          ? git("-C", root, "ls-files", "--others", ...ignoreArgs, "-z")
-          : "";
-
-      const paths = new Set([...changed.split("\0"), ...untracked.split("\0")]);
-
-      return [...paths]
-        .sort((a, b) => a.localeCompare(b))
-        .flatMap((path) => {
-          if (!typescriptPath.test(path) && !rustPath.test(path)) return [];
-          const absolute = resolve(root, path);
-
-          if (
-            excludes.some((pattern) =>
-              matchesGlob(absolute, isAbsolute(pattern) ? pattern : resolve(root, pattern)),
-            )
-          )
-            return [];
-
-          if (input.commit !== undefined) {
-            const entry = git(
-              "-C",
-              root,
-              "--literal-pathspecs",
-              "ls-tree",
-              "-z",
-              input.commit,
-              "--",
-              path,
-            );
-
-            if (!/^100(?:644|755) blob /.test(entry))
-              throw new ReviewInputError({ message: `Not a regular file: ${path}` });
-
-            return [
-              { path, source: git("-C", root, "cat-file", "blob", `${input.commit}:${path}`) },
-            ];
-          }
-
-          const actual = realpathSync(absolute);
-          const withinRoot = relative(root, actual);
-
-          if (withinRoot === ".." || withinRoot.startsWith(`..${sep}`) || isAbsolute(withinRoot))
-            throw new ReviewInputError({
-              message: `Review path resolves outside the repository: ${path}`,
-            });
-
-          return [{ path, source: readFileSync(actual, "utf8") }];
-        });
-    },
-    catch: (cause) =>
-      new ReviewInputError({
-        message: "Could not read changed files; check the base ref and selected files.",
-        cause,
-      }),
-  });
-
-export const loadTraits = (root: string) =>
-  Effect.gen(function* () {
-    const dir = resolve(root, ".agents/traits");
-
-    const paths = yield* Effect.try({
-      try: () =>
-        readdirSync(dir)
-          .filter((name) => name.endsWith(".md"))
-          .sort(),
-      catch: (cause) =>
-        new ReviewInputError({ message: "Could not list trait definitions.", cause }),
-    });
-
-    const traits = yield* Effect.forEach(paths, (name) =>
-      Effect.gen(function* () {
-        const path = resolve(dir, name);
-
-        const text = yield* Effect.try({
-          try: () => readFileSync(path, "utf8"),
-          catch: (cause) => new ReviewInputError({ message: `Could not read ${path}`, cause }),
-        });
-
-        const trait = yield* Trait.parse(text, path);
-
-        if (`${trait.name}.md` !== name)
-          return yield* new ReviewInputError({
-            message: `Trait name does not match filename: ${path}`,
-          });
-
-        return trait;
-      }),
-    );
-
-    if (new Set(traits.map((trait) => trait.name)).size !== traits.length)
-      return yield* new ReviewInputError({ message: "Duplicate trait names." });
-
-    return traits;
-  });
-
+/** Split a snapshot into 200-line excerpts with one-based source locations. */
 export const chunks = (file: ReviewFile) => {
   const lines = file.source.split("\n");
 
@@ -198,7 +39,9 @@ export const chunks = (file: ReviewFile) => {
   });
 };
 
-const sourceOnlyTraits = new Set([
+const isRustTrait = Filter.fromPredicate((trait: Trait.Trait) => trait.name.startsWith("rust-"));
+
+const sourceOnlyTraits = HashSet.fromIterable([
   "bound-and-filter-retries",
   "bound-runtime-io-concurrency",
   "capture-unexpected-recovered-errors",
@@ -210,58 +53,105 @@ const sourceOnlyTraits = new Set([
   "share-caches-across-calls",
 ]);
 
-export const selectTraits = (
-  file: ReviewFile,
-  traits: ReadonlyArray<Trait.Trait>,
-): Effect.Effect<ReadonlyArray<Trait.Trait>, ReviewInputError> => {
-  const ignored = traitIgnores(file.source);
-  const rejected = traits.find((trait) => ignored.has(trait.name));
+type FileRole = "Source" | "Test" | "Rust";
 
-  if (rejected !== undefined) {
-    const error = new ReviewInputError({
-      message: `Unapproved traits-ignore-file directive for ${rejected.name} in ${file.path}; exception approval is required.`,
-    });
+/** Provides the role that determines which rules apply to a path. */
+export const FileClassifier = Context.Service<(path: string) => FileRole>("traits/FileClassifier");
 
-    return Effect.fail(error);
+/** Classify Rust files separately from TypeScript source and test files. */
+export const classifyPath = FileClassifier.of((path) => {
+  if (path.endsWith(".rs")) {
+    return "Rust";
   }
 
-  const isTest = /(?:^|\/)test\/|[.](?:test|spec)[.]/.test(file.path);
-  const isRust = rustPath.test(file.path);
+  const filename = posix.basename(path);
+  const inTestDirectory = posix.dirname(path).split("/").includes("test");
 
-  const active = Array.filter(traits, (trait) => {
-    if (trait.name.startsWith("rust-")) return isRust;
+  return inTestDirectory || filename.includes(".test.") || filename.includes(".spec.")
+    ? "Test"
+    : "Source";
+});
 
-    if (isRust) return false;
+/** Select applicable rules or reject uncovered files and unapproved suppressions. */
+export const selectTraits = (file: ReviewFile, traits: ReadonlyArray<Trait.Trait>) =>
+  Effect.gen(function* () {
+    const ignored = traitIgnores(file.source);
+    const rejected = Array.findFirst(traits, (trait) => ignored.has(trait.name));
 
-    if (sourceOnlyTraits.has(trait.name)) return !isTest;
+    if (Option.isSome(rejected)) {
+      return yield* new UnapprovedIgnore({ path: file.path, trait: rejected.value.name });
+    }
 
-    if (trait.name === "test-observable-behavior") return isTest;
+    const classify = yield* FileClassifier;
+    const role = classify(file.path);
+    const [rust, typescript] = Array.partition(traits, isRustTrait);
 
-    return true;
+    const active = Match.value(role).pipe(
+      Match.when("Rust", () => rust),
+      Match.when("Source", () =>
+        Array.filter(typescript, (trait) => trait.name !== "test-observable-behavior"),
+      ),
+      Match.when("Test", () =>
+        Array.filter(typescript, (trait) => !HashSet.has(sourceOnlyTraits, trait.name)),
+      ),
+      Match.exhaustive,
+    );
+
+    if (Array.isReadonlyArrayEmpty(active)) {
+      return yield* new UncoveredFile({ path: file.path });
+    }
+
+    return active;
   });
 
-  if (Array.isReadonlyArrayEmpty(active)) {
-    const error = new ReviewInputError({ message: `No applicable traits for ${file.path}.` });
+/** Check coverage and cost limits for the complete snapshot before inference. */
+export const planReview = (files: ReadonlyArray<ReviewFile>, traits: ReadonlyArray<Trait.Trait>) =>
+  Effect.gen(function* () {
+    if (files.length > 50) {
+      return yield* new TooManyFiles({ count: files.length });
+    }
 
-    return Effect.fail(error);
-  }
+    const bytes = Array.reduce(files, 0, (sum, file) => sum + Buffer.byteLength(file.source));
 
-  return Effect.succeed(active);
-};
+    if (bytes > 512 * 1024) {
+      return yield* new SourceTooLarge({ bytes });
+    }
 
-export const reviewFile = (file: ReviewFile, active: ReadonlyArray<Trait.Trait>) =>
-  Effect.forEach(chunks(file), (source) => TraitEvaluation.evaluateAll(active, source), {
-    concurrency: "unbounded",
+    const entries = yield* Effect.forEach(files, (file) =>
+      Effect.gen(function* () {
+        const active = yield* selectTraits(file, traits);
+        const parts = chunks(file);
+
+        return { path: file.path, active, parts, assessments: parts.length * active.length };
+      }),
+    );
+
+    const assessments = Array.reduce(entries, 0, (sum, entry) => sum + entry.assessments);
+
+    if (assessments > 2000) {
+      return yield* new TooManyAssessments({ count: assessments });
+    }
+
+    return { entries, assessments, bytes };
+  });
+
+/** Evaluate a file’s planned excerpts with the supplied decision model. */
+export const reviewFile = (parts: ReadonlyArray<Source>, active: ReadonlyArray<Trait.Trait>) =>
+  Effect.forEach(parts, (source) => TraitEvaluation.evaluateAll(active, source), {
+    concurrency: 4,
   }).pipe(Effect.map(Array.flatten));
 
+/** Render the file, line range, classification, and trait name without source text or raw model responses. */
 export const formatFinding = (evaluation: TraitEvaluation.TraitEvaluation) => {
   const location = evaluation.source.location;
-  const path = location?._tag === "File" ? location.path.replaceAll(/[\r\n\t]/g, " ") : "unknown";
-  const start = location?._tag === "File" ? location.startLine : 1;
+  const isFile = location !== undefined && SourceLocation.guards.File(location);
+  const path = isFile ? location.path.replaceAll(/[\r\n\t]/g, " ") : "unknown";
+  const start = isFile ? location.startLine : 1;
   const end = start + evaluation.source.text.split("\n").length - 1;
 
   return `${path}: lines ${start}–${end}: ${evaluation.assessment.classification}: ${evaluation.trait.name}`;
 };
 
+/** Return the CLI status for completed assessments, including inconclusive results. */
 export const assessmentExitCode = (results: ReadonlyArray<TraitEvaluation.TraitEvaluation>) =>
   results.some(TraitEvaluation.requiresReview) ? 1 : 0;
