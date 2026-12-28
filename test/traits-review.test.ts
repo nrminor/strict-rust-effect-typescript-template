@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node";
-import { Array, Effect, Exit, FileSystem, Path, Schema, identity } from "effect";
+import { Array, Effect, Exit, FileSystem, Path, Predicate, Schema, identity } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { it } from "@effect/vitest";
 import { expect } from "vitest";
@@ -9,20 +9,9 @@ import { Assessment } from "traits/Assessment";
 import { TraitsContext } from "traits/TraitsContext";
 import config from "../traits.ts";
 import { TraitEvaluation } from "traits/TraitEvaluation";
-import {
-  FileClassifier,
-  assessmentExitCode,
-  classifyPath,
-  changedFiles,
-  chunks,
-  formatFinding,
-  loadTraits,
-  parseArgs,
-  planReview,
-  repositoryRoot,
-  reviewFile,
-  selectTraits,
-} from "../tools/traits/review.ts";
+import * as Changes from "../tools/traits/changes.ts";
+import * as Catalog from "../tools/traits/catalog.ts";
+import * as Review from "../tools/traits/review.ts";
 
 const exampleRule = Trait.Trait.make({
   name: Trait.TraitName.make("test-rule"),
@@ -35,10 +24,10 @@ it.effect("rejects a selected file without applicable traits", () =>
   Effect.gen(function* () {
     const file = { path: "src/example.ts", source: "hello" };
 
-    const error = yield* Effect.flip(planReview([file], []));
+    const error = yield* Effect.flip(Review.planReview([file], []));
 
-    expect(error.message).toBe("No applicable traits for src/example.ts.");
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+    expect(error).toSatisfy(Predicate.isTagged("UncoveredFile"));
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
 
 it.effect("accepts exactly 512 KiB and rejects one more UTF-8 byte", () =>
@@ -46,13 +35,13 @@ it.effect("accepts exactly 512 KiB and rejects one more UTF-8 byte", () =>
     const file = { path: "src/example.ts", source: "é".repeat(262_144) };
     const oversized = { ...file, source: file.source + "x" };
 
-    const plan = yield* planReview([file], [exampleRule]);
-    const error = yield* Effect.flip(planReview([oversized], [exampleRule]));
+    const plan = yield* Review.planReview([file], [exampleRule]);
+    const error = yield* Effect.flip(Review.planReview([oversized], [exampleRule]));
 
     expect(plan.bytes).toBe(524_288);
     expect(plan.assessments).toBe(1);
-    expect(error.message).toBe("Review exceeds 512 KiB of source.");
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+    expect(error).toSatisfy(Predicate.isTagged("SourceTooLarge"));
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
 
 it.effect("lets an injected classifier route a source path to test-only rules", () =>
@@ -64,20 +53,27 @@ it.effect("lets an injected classifier route a source path to test-only rules", 
 
     const file = { path: "src/example.ts", source: "" };
 
-    const plan = yield* planReview([file], [rule]);
+    const plan = yield* Review.planReview([file], [rule]);
 
     expect(plan.assessments).toBe(1);
-  }).pipe(Effect.provideService(FileClassifier, () => "Test")),
+  }).pipe(Effect.provideService(Review.FileClassifier, () => "Test")),
 );
 
-it("accepts the default, working-tree and pinned selection modes", () => {
-  const sha = "a".repeat(40);
+it.effect("accepts the default, working-tree and pinned selection modes", () =>
+  Effect.gen(function* () {
+    const sha = "a".repeat(40);
 
-  expect(parseArgs([])).toEqual({ base: "main" });
-  expect(parseArgs(["--base", "origin/main"])).toEqual({ base: "origin/main" });
-  expect(parseArgs(["--base", sha, "--commit", sha])).toEqual({ base: sha, commit: sha });
-  expect(() => parseArgs(["--base", "main", "--commit", sha])).toThrow();
-});
+    const local = yield* Changes.parseArgs([]);
+    const branch = yield* Changes.parseArgs(["--base", "origin/main"]);
+    const pinned = yield* Changes.parseArgs(["--base", sha, "--commit", sha]);
+    const invalid = yield* Effect.flip(Changes.parseArgs(["--base", "main", "--commit", sha]));
+
+    expect(local).toEqual({ base: "main" });
+    expect(branch).toEqual({ base: "origin/main" });
+    expect(pinned).toEqual({ base: sha, commit: sha });
+    expect(invalid).toSatisfy(Predicate.isTagged("InvalidArguments"));
+  }),
+);
 
 it.effect("evaluates every planned chunk with an injected decision provider", () =>
   Effect.gen(function* () {
@@ -103,7 +99,7 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
 
     const file = { path: "src/example.ts", source: "line\n".repeat(200) + "last" };
 
-    const results = yield* reviewFile(chunks(file), [exampleRule]).pipe(
+    const results = yield* Review.reviewFile(Review.chunks(file), [exampleRule]).pipe(
       Effect.provideService(DecisionModel.DecisionModel, model),
       Effect.provideService(TraitsContext, {
         configRoot: ".",
@@ -114,7 +110,7 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
       }),
     );
 
-    expect(Array.map(results, formatFinding)).toEqual([
+    expect(Array.map(results, Review.formatFinding)).toEqual([
       "src/example.ts: lines 1–200: violation: test-rule",
       "src/example.ts: lines 201–201: violation: test-rule",
     ]);
@@ -123,7 +119,7 @@ it.effect("evaluates every planned chunk with an injected decision provider", ()
 
 it("fails review on an inconclusive assessment and reports the chunk range", () => {
   const source = globalThis.Array.from({ length: 205 }, (_, i) => `line ${i + 1}`).join("\n");
-  const parts = chunks({ path: "src/example.ts", source });
+  const parts = Review.chunks({ path: "src/example.ts", source });
   const second = parts[1];
 
   expect(parts).toHaveLength(2);
@@ -147,29 +143,38 @@ it("fails review on an inconclusive assessment and reports the chunk range", () 
     },
   });
 
-  expect(assessmentExitCode([evaluation])).toBe(1);
-  expect(assessmentExitCode([])).toBe(0);
-  expect(formatFinding(evaluation)).toBe("src/example.ts: lines 201–205: inconclusive: test-rule");
+  expect(Review.assessmentExitCode([evaluation])).toBe(1);
+  expect(Review.assessmentExitCode([])).toBe(0);
+  expect(Review.formatFinding(evaluation)).toBe(
+    "src/example.ts: lines 201–205: inconclusive: test-rule",
+  );
 });
 
 it.effect("loads our checked-in traits", () =>
   Effect.gen(function* () {
-    const traits = yield* loadTraits(".");
+    const traits = yield* Catalog.loadTraits(".");
     const names = traits.map((trait) => trait.name);
 
     expect(names).toContain("avoid-nested-ternaries");
     expect(names).toContain("represent-outcomes-as-algebraic-values");
     expect(names).toContain("test-effects-with-effect-vitest");
 
-    const rust = yield* selectTraits({ path: "crates/greeting/src/lib.rs", source: "" }, traits);
-    const typescript = yield* selectTraits({ path: "tools/traits/cli.ts", source: "" }, traits);
+    const rust = yield* Review.selectTraits(
+      { path: "crates/greeting/src/lib.rs", source: "" },
+      traits,
+    );
+
+    const typescript = yield* Review.selectTraits(
+      { path: "tools/traits/cli.ts", source: "" },
+      traits,
+    );
 
     expect(rust.map((trait) => trait.name)).toEqual(
       names.filter((name) => name.startsWith("rust-")),
     );
     expect(rust.map((trait) => trait.name)).toContain("rust-use-module-directories");
     expect(typescript.some((trait) => trait.name.startsWith("rust-"))).toBe(false);
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
 
 it.effect("selects untracked working files and reads pinned files from their commit", () =>
@@ -190,7 +195,7 @@ it.effect("selects untracked working files and reads pinned files from their com
     yield* git("config", "user.name", "Test");
     yield* fs.makeDirectory(path.join(root, "src"));
 
-    const nestedRoot = yield* repositoryRoot(path.join(root, "src"));
+    const nestedRoot = yield* Changes.repositoryRoot(path.join(root, "src"));
     const actualRoot = yield* fs.realPath(root);
     expect(nestedRoot).toBe(actualRoot);
 
@@ -233,7 +238,7 @@ it.effect("selects untracked working files and reads pinned files from their com
     yield* fs.writeFileString(path.join(root, ".gitignore"), "src/ignored.ts\n");
     yield* fs.writeFileString(path.join(root, "src", "ignored.ts"), "ignored");
 
-    const pinned = yield* changedFiles({ base, commit }, [], true, root);
+    const pinned = yield* Changes.changedFiles({ base, commit }, [], true, root);
     expect(pinned).toEqual([
       { path: buildScript, source: "pinned" },
       { path: library, source: "pinned" },
@@ -242,7 +247,7 @@ it.effect("selects untracked working files and reads pinned files from their com
       { path: reviewer, source: "pinned" },
     ]);
 
-    const working = yield* changedFiles(
+    const working = yield* Changes.changedFiles(
       { base },
       ["src/new.ts", "tools/traits/*.ts", "crates/**/*.rs"],
       true,
@@ -254,7 +259,7 @@ it.effect("selects untracked working files and reads pinned files from their com
       { path: "src/example.ts", source: "working" },
     ]);
 
-    const all = yield* changedFiles({ base }, [], true, root);
+    const all = yield* Changes.changedFiles({ base }, [], true, root);
     expect(all).toEqual([
       { path: buildScript, source: "pinned" },
       { path: library, source: "working" },
@@ -266,22 +271,25 @@ it.effect("selects untracked working files and reads pinned files from their com
       { path: reviewer, source: "working" },
     ]);
 
-    const includingIgnored = yield* changedFiles({ base }, [], false, root);
+    const includingIgnored = yield* Changes.changedFiles({ base }, [], false, root);
     expect(includingIgnored.map((file) => file.path)).toContain("src/ignored.ts");
 
     const outside = yield* fs.makeTempFileScoped({ prefix: "traits-outside-" });
     yield* fs.symlink(outside, path.join(root, "src", "escape.ts"));
 
-    const escaped = yield* changedFiles({ base }, [], true, root).pipe(Effect.exit);
+    const escaped = yield* Changes.changedFiles({ base }, [], true, root).pipe(Effect.exit);
     expect(Exit.isFailure(escaped)).toBe(true);
 
     yield* git("add", "src/escape.ts");
     yield* git("commit", "-qm", "symlink");
     const symlinkCommit = yield* git("rev-parse", "HEAD");
 
-    const pinnedSymlink = yield* changedFiles({ base, commit: symlinkCommit }, [], true, root).pipe(
-      Effect.exit,
-    );
+    const pinnedSymlink = yield* Changes.changedFiles(
+      { base, commit: symlinkCommit },
+      [],
+      true,
+      root,
+    ).pipe(Effect.exit);
 
     expect(Exit.isFailure(pinnedSymlink)).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
@@ -302,11 +310,11 @@ it.effect("rejects file directives without exception approval", () =>
     ].join("\n");
 
     const file = { path: "test/example.test.ts", source };
-    expect(chunks(file)).toHaveLength(2);
+    expect(Review.chunks(file)).toHaveLength(2);
 
-    const result = yield* selectTraits(file, [trait]).pipe(Effect.exit);
+    const result = yield* Review.selectTraits(file, [trait]).pipe(Effect.exit);
     expect(Exit.isFailure(result)).toBe(true);
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
 
 const makeTrait = (name: string) =>
@@ -325,16 +333,16 @@ it.effect("never mixes Rust and TypeScript traits or silently skips an uncovered
     const library = { path: "crates/demo/src/lib.rs", source: "" };
     const reviewer = { path: "tools/traits/review.ts", source: "" };
 
-    const forLibrary = yield* selectTraits(library, traits);
-    const forReviewer = yield* selectTraits(reviewer, traits);
+    const forLibrary = yield* Review.selectTraits(library, traits);
+    const forReviewer = yield* Review.selectTraits(reviewer, traits);
     expect(forLibrary).toEqual([rust]);
     expect(forReviewer).toEqual([typescript]);
 
-    const missing = yield* selectTraits(library, [typescript]).pipe(Effect.flip);
-    expect(missing.message).toContain(library.path);
-    const empty = yield* selectTraits(reviewer, []).pipe(Effect.flip);
-    expect(empty.message).toContain(reviewer.path);
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+    const missing = yield* Review.selectTraits(library, [typescript]).pipe(Effect.flip);
+    expect(missing).toMatchObject({ path: library.path });
+    const empty = yield* Review.selectTraits(reviewer, []).pipe(Effect.flip);
+    expect(empty).toMatchObject({ path: reviewer.path });
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
 
 it.effect("routes source, test and spec files with the project classifier", () =>
@@ -345,7 +353,7 @@ it.effect("routes source, test and spec files with the project classifier", () =
       makeTrait("another-trait"),
     ];
 
-    const source = yield* selectTraits({ path: "src/example.ts", source: "" }, traits);
+    const source = yield* Review.selectTraits({ path: "src/example.ts", source: "" }, traits);
     expect(Array.map(source, (trait) => trait.name)).toEqual([
       "bound-and-filter-retries",
       "another-trait",
@@ -357,11 +365,11 @@ it.effect("routes source, test and spec files with the project classifier", () =
       "src/example.test.ts",
       "apps/demo/src/example.spec.ts",
     ]) {
-      const selected = yield* selectTraits({ path, source: "" }, traits);
+      const selected = yield* Review.selectTraits({ path, source: "" }, traits);
       expect(Array.map(selected, (trait) => trait.name)).toEqual([
         "test-observable-behavior",
         "another-trait",
       ]);
     }
-  }).pipe(Effect.provideService(FileClassifier, classifyPath)),
+  }).pipe(Effect.provideService(Review.FileClassifier, Review.classifyPath)),
 );
