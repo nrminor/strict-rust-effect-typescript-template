@@ -1,9 +1,12 @@
 import { NodeServices } from "@effect/platform-node";
-import { Effect, Exit, FileSystem, Path } from "effect";
+import { Effect, Exit, FileSystem, Path, Schema, identity } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { it } from "@effect/vitest";
 import { expect } from "vitest";
-import { Trait } from "traits";
+import { DecisionModel } from "effect/ai";
+import { Trait, TraitsConfig } from "traits";
+import { TraitsContext } from "traits/TraitsContext";
+import config from "../traits.ts";
 import { TraitEvaluation } from "traits/TraitEvaluation";
 import {
   assessmentExitCode,
@@ -14,6 +17,7 @@ import {
   parseArgs,
   planReview,
   repositoryRoot,
+  reviewFile,
   selectTraits,
 } from "../tools/traits/review.ts";
 
@@ -40,6 +44,55 @@ it("accepts the default, working-tree and pinned selection modes", () => {
   expect(parseArgs(["--base", sha, "--commit", sha])).toEqual({ base: sha, commit: sha });
   expect(() => parseArgs(["--base", "main", "--commit", sha])).toThrow();
 });
+
+it.effect("evaluates every planned chunk with an injected decision provider", () =>
+  Effect.gen(function* () {
+    const settings = yield* Schema.decodeEffect(TraitsConfig)(config);
+
+    const answer = Schema.TaggedStruct("Classify", {
+      label: Schema.String,
+      probabilities: Schema.Record(Schema.String, Schema.Number),
+    });
+
+    const model = yield* DecisionModel.make({
+      decide: () =>
+        Effect.succeed({
+          answers: {
+            "test-rule": answer.make({
+              label: "violation",
+              probabilities: { compliant: 0, violation: 1, "not-applicable": 0, inconclusive: 0 },
+            }),
+          },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }),
+    });
+
+    const rule = Trait.Trait.make({
+      name: Trait.TraitName.make("test-rule"),
+      subject: "Code",
+      requirement: "Be correct",
+      purpose: "Correctness",
+    });
+
+    const file = { path: "src/example.ts", source: "line\n".repeat(200) + "last" };
+
+    const results = yield* reviewFile(chunks(file), [rule]).pipe(
+      Effect.provideService(DecisionModel.DecisionModel, model),
+      Effect.provideService(TraitsContext, {
+        configRoot: ".",
+        config: settings,
+        excludes: settings.excludes,
+        asDecision: identity,
+        asFileRead: identity,
+      }),
+    );
+
+    expect(results.map(formatFinding)).toEqual([
+      "src/example.ts: lines 1–200: violation: test-rule",
+      "src/example.ts: lines 201–201: violation: test-rule",
+    ]);
+  }),
+);
 
 it("fails review on an inconclusive assessment and reports the chunk range", () => {
   const source = globalThis.Array.from({ length: 205 }, (_, i) => `line ${i + 1}`).join("\n");
